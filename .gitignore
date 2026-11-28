@@ -4,3 +4,5 @@ __pycache__/
 *.
 *.mseed
 fdsn_events/
+*.json
+*.npz
