@@ -14,6 +14,11 @@ STATIONS = [
     {"net": "NP", "sta": "EQM11", "cha": "EH*", "loc": "*", "lat": 29.2859556, "lon": 81.2741972,},
     {"net": "NP", "sta": "EQM22", "cha": "EH*", "loc": "*", "lat": 28.895805, "lon": 80.227341,},
     {"net": "AM", "sta": "R0F23", "cha": "EH*", "loc": "*", "lat": 28.045045, "lon": 84.072371,},
+    {"net": "NP", "sta": "EQM06", "cha": "EH*", "loc": "*", "lat": 29.540123, "lon": 82.081913,},
+    {"net": "AM", "sta": "R43A3", "cha": "EH*", "loc": "*", "lat": 27.972973, "lon": 83.1198,},
+    {"net": "NP", "sta": "EQM05", "cha": "EH*", "loc": "*", "lat": 28.4709257, "lon": 84.3757376,},
+    {"net": "AM", "sta": "RF015", "cha": "EH*", "loc": "*", "lat": 27.657658, "lon": 85.250258,},
+
 ]
 
 DETECTION_SETTINGS = {
@@ -88,8 +93,8 @@ REALTIME_SETTINGS = {
     "reconnect": 10,
     "onset_max_age": 60,
     "active": 60,
-    "waveform": 60,
-    "plt_refresh": 5,
+    "waveform": 120,
+    "plt_refresh": 1,
     "counts_per_m": 1.0,
     "max_rms_km": 10.0,
     "max_rms_rel": 0.15,

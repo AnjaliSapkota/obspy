@@ -85,9 +85,7 @@ def station_traces(sid, window=None):
         return None
 
     try:
-        parts = prepare_components(
-            prepare_stream(stream, fs, D["fmin"], D["fmax"], D["max_gap_sec"])
-        )
+        parts = prepare_components(prepare_stream(stream, fs, D["fmin"], D["fmax"], D["max_gap_sec"]))
     except Exception as error:
         message = str(error)
         if _PREPROCESS_ERRORS.get(sid) != message:
@@ -585,15 +583,20 @@ def build_status():
     }
 
 
-# ---------------- waveform plot ----------------
-def make_waveform_png(sids, window_sec=R["waveform"]):
+# waveform plot 
+def make_waveform_png(sids, window_sec=R["waveform"], center=None):
     with LOCK:
         detections = list(STATE["detections"])
 
     traces = {sid: station_traces(sid) for sid in sids}
-    ends = [t["Z"].stats.endtime for t in traces.values() if t is not None]
-    end = max(ends) if ends else UTCDateTime()
-    start = end - window_sec
+
+    if center is not None:
+        end = center + window_sec / 2.0
+        start = center - window_sec / 2.0
+    else:
+        ends = [t["Z"].stats.endtime for t in traces.values() if t is not None]
+        end = max(ends) if ends else UTCDateTime()
+        start = end - window_sec
 
     fig, axes = plt.subplots(
         len(sids), 1, sharex=True,
@@ -634,8 +637,17 @@ def make_waveform_png(sids, window_sec=R["waveform"]):
         FuncFormatter(lambda v, _: (end + float(v)).strftime("%H:%M:%S"))
     )
     axes[-1].set_xlabel("Time (UTC)")
-    fig.suptitle(f"Live waveforms, last {window_sec:g} s (red line = station trigger)",
-                 fontsize=10.5, fontweight="bold")
+    if center is not None:
+        fig.suptitle(
+            f"Trigger at {fmt_time(center)} (red line = trigger arrival, "
+            f"±{window_sec:g} s)",
+            fontsize=10.5, fontweight="bold",
+        )
+    else:
+        fig.suptitle(
+            f"Live waveforms, last {window_sec:g} s (red line = station trigger)",
+            fontsize=10.5, fontweight="bold",
+        )
     fig.subplots_adjust(left=0.135, right=0.995, top=0.95, bottom=0.075, hspace=0.28)
 
     buffer = io.BytesIO()
@@ -644,14 +656,14 @@ def make_waveform_png(sids, window_sec=R["waveform"]):
     return buffer.getvalue()
 
 
-def get_waveform_png(sids):
-    key = tuple(sids)
+def get_waveform_png(sids, window_sec=R["waveform"], center=None):
+    key = (tuple(sids), float(window_sec), None if center is None else center.timestamp)
     with LOCK:
         cached = plt_cache.get(key)
     if cached and time.time() - cached[0] < R["plt_refresh"]:
         return cached[1]
 
-    png = make_waveform_png(sids)
+    png = make_waveform_png(sids, window_sec=window_sec, center=center)
     with LOCK:
         plt_cache[key] = (time.time(), png)
     return png
@@ -697,6 +709,8 @@ PAGE = """<!doctype html>
   .dot { display:inline-block; width:9px; height:9px; border-radius:50%; background:#9aa5b1; margin-right:5px; }
   .live .dot { background:var(--ok); } .triggered .dot { background:var(--bad); }
   .stale .dot { background:var(--warn); }
+  .trigger-row { cursor: pointer; }
+  .trigger-row:hover { background: #f4f6f8; }
   .badge { display:inline-block; padding:1px 8px; border-radius:10px; font-size:11.5px; font-weight:600; }
   .badge.ok { background:#ddefe6; color:#17603f; }
   .badge.bad { background:#fbeae6; color:#8a2412; }
@@ -825,7 +839,7 @@ PAGE = """<!doctype html>
 <aside class="drawer" id="wavepanel" aria-label="Live waveforms">
   <div class="drawerhead">
     <div>
-      <h2>Live waveforms</h2>
+      <h2 id="wavetitle">Live waveforms</h2>
       <div class="muted" id="wavenote"></div>
     </div>
     <button class="linkbtn" id="waveclose">Close</button>
@@ -866,6 +880,7 @@ const isoTime = value => value ? String(value).replace("T", " ").slice(0, 19) + 
 const STATE_COLORS = { live:"#1f7a55", triggered:"#d6361f", stale:"#b7791f", "no data":"#9aa5b1" };
 let map = null, stationMarkers = {}, epicenterMarkers = {}, fitted = false;
 let selectedStations = new Set(), stationInfo = {}, lastStatus = null, waveRequest = 0;
+let triggerAt = null;
 
 function initMap() {
   if (typeof L === "undefined") {
@@ -1002,7 +1017,9 @@ function refreshWaveforms() {
   const names = [...selectedStations];
   if (!names.length) return;
   const request = ++waveRequest;
-  const url = "/waveforms.png?stations=" + encodeURIComponent(names.join(",")) + "&t=" + Date.now();
+  let url =
+    "/waveforms.png?stations=" + encodeURIComponent(names.join(",")) + "&t=" + Date.now();
+  if (triggerAt) url += "&at=" + triggerAt;
   const image = new Image();
   image.onload = () => {
     if (request === waveRequest) {
@@ -1016,8 +1033,15 @@ function refreshWaveforms() {
   image.src = url;
 }
 
+function fmtTrigger(at) {
+  return new Date(Number(at) * 1000).toISOString().replace("T", " ").slice(0, 19) + " UTC";
+}
+
 function renderWaveSelection() {
   const names = [...selectedStations];
+  $("wavetitle").textContent = triggerAt && names.length
+    ? `Trigger at ${fmtTrigger(triggerAt)} · ${stationLabel(names[0])}`
+    : "Live waveforms";
   $("wavepanel").classList.toggle("open", names.length > 0);
   $("wavechips").innerHTML = names.map(name => `
     <span class="wavechip">${esc(stationLabel(name))}
@@ -1025,6 +1049,7 @@ function renderWaveSelection() {
     </span>`).join("");
   $("wavechips").querySelectorAll("[data-remove]").forEach(button => {
     button.onclick = () => {
+      triggerAt = null;
       selectedStations.delete(button.dataset.remove);
       renderWaveSelection();
     };
@@ -1034,7 +1059,14 @@ function renderWaveSelection() {
   refreshStationIcons();
 }
 
+function showTriggerWaveform(station, at) {
+  triggerAt = at;
+  selectedStations = new Set([station]);
+  renderWaveSelection();
+}
+
 function toggleStation(name) {
+  triggerAt = null;
   if (selectedStations.has(name)) selectedStations.delete(name);
   else selectedStations.add(name);
   renderWaveSelection();
@@ -1052,6 +1084,7 @@ function openCompare() {
 function closeCompare() { $("compare-backdrop").hidden = true; }
 
 function applyCompare() {
+  triggerAt = null;
   selectedStations = new Set(
     [...$("station-picker").querySelectorAll("input:checked")].map(input => input.value)
   );
@@ -1083,7 +1116,12 @@ function render(d) {
     </tr>`).join("");
 
   $("triggers").innerHTML = d.detections.length ? d.detections.map(t => `
-    <tr><td>${esc(t.clock)}</td><td>${esc(t.station)}</td><td class="muted">${esc(t.time)}</td></tr>`
+    <tr class="trigger-row" data-station="${esc(t.station)}" data-t="${t.t}"
+        onclick="showTriggerWaveform(this.dataset.station, parseFloat(this.dataset.t))"
+        title="Show waveform at trigger time">
+      <td>${esc(t.clock)}</td><td>${esc(t.station)}</td>
+      <td class="muted">${esc(t.time)}</td>
+    </tr>`
   ).join("") : `<tr><td colspan="3" class="muted">No triggers yet.</td></tr>`;
 
   $("events").innerHTML = d.events.length ? d.events.map(e => {
@@ -1133,7 +1171,7 @@ $("compare-none").onclick = () =>
 $("compare-backdrop").addEventListener("click", event => {
   if (event.target === $("compare-backdrop")) closeCompare();
 });
-$("waveclose").onclick = () => { selectedStations.clear(); renderWaveSelection(); };
+$("waveclose").onclick = () => { triggerAt = null; selectedStations.clear(); renderWaveSelection(); };
 document.addEventListener("keydown", event => { if (event.key === "Escape") closeCompare(); });
 
 initMap();
@@ -1167,8 +1205,22 @@ def waveforms_png():
     if raw and not sids:
         return Response("No known stations in the selection", status=400, mimetype="text/plain")
     try:
-        return Response(get_waveform_png(sids), mimetype="image/png",
-                        headers={"Cache-Control": "no-store"})
+        window = float(request.args.get("window", R["waveform"]))
+    except ValueError:
+        window = R["waveform"]
+    center = None
+    at = request.args.get("at")
+    if at:
+        try:
+            center = UTCDateTime(float(at))
+        except (ValueError, TypeError):
+            try:
+                center = UTCDateTime(at)
+            except Exception:
+                center = None
+    try:
+        return Response(get_waveform_png(sids, window_sec=window, center=center),
+                        mimetype="image/png", headers={"Cache-Control": "no-store"})
     except Exception as error:
         return Response(f"Could not draw waveforms: {error}", status=500, mimetype="text/plain")
 
